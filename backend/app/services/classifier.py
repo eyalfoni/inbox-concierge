@@ -1,9 +1,14 @@
 import asyncio
 import logging
-from datetime import datetime
 from sqlalchemy.orm import Session
 
-from app.models import EmailCache, Bucket, BucketSetting, Classification
+from app.models import Bucket
+from app.repositories import (
+    EmailCacheRepository,
+    BucketRepository,
+    BucketSettingRepository,
+    ClassificationRepository,
+)
 from app.llm import AnthropicProvider, EmailData, BucketData
 from app.config import get_settings
 
@@ -29,23 +34,16 @@ async def classify_user_emails(db: Session, user_id: int, only_unclassified: boo
     if not settings.anthropic_api_key:
         raise ValueError("Anthropic API key not configured")
 
+    email_repo = EmailCacheRepository(db)
+    classification_repo = ClassificationRepository(db)
+
     # Get emails to classify
     if only_unclassified:
-        # Get thread IDs that already have classifications
-        classified_thread_ids = {
-            c.thread_id for c in db.query(Classification.thread_id).filter(
-                Classification.user_id == user_id
-            ).all()
-        }
-        # Get only unclassified emails
-        query = db.query(EmailCache).filter(EmailCache.user_id == user_id)
-        if classified_thread_ids:
-            query = query.filter(~EmailCache.thread_id.in_(classified_thread_ids))
-        emails = query.all()
+        classified_thread_ids = classification_repo.get_thread_ids_for_user(user_id)
+        emails = email_repo.get_unclassified(user_id, classified_thread_ids)
         logger.info(f"Found {len(emails)} unclassified emails for user {user_id}")
     else:
-        # Get all cached emails
-        emails = db.query(EmailCache).filter(EmailCache.user_id == user_id).all()
+        emails = email_repo.get_for_user(user_id)
         logger.info(f"Found {len(emails)} emails to classify for user {user_id}")
 
     if not emails:
@@ -80,12 +78,12 @@ async def classify_user_emails(db: Session, user_id: int, only_unclassified: boo
 
     # Clear existing classifications only when re-classifying all
     if not only_unclassified:
-        db.query(Classification).filter(Classification.user_id == user_id).delete()
+        classification_repo.delete_for_user(user_id)
         logger.info("Cleared existing classifications")
 
     # Split emails into batches
     batches = [
-        email_data[i : i + BATCH_SIZE]
+        email_data[i:i + BATCH_SIZE]
         for i in range(0, len(email_data), BATCH_SIZE)
     ]
     total_batches = len(batches)
@@ -110,17 +108,12 @@ async def classify_user_emails(db: Session, user_id: int, only_unclassified: boo
     # Store all classifications
     total_classified = 0
     for results in all_results:
-        classifications = [
-            Classification(
-                user_id=user_id,
-                thread_id=result.thread_id,
-                bucket_id=result.bucket_id,
-                classified_at=datetime.utcnow(),
-            )
+        classifications_data = [
+            (result.thread_id, result.bucket_id)
             for result in results
         ]
-        db.add_all(classifications)
-        total_classified += len(classifications)
+        classification_repo.bulk_create(user_id, classifications_data)
+        total_classified += len(classifications_data)
 
     db.commit()
     logger.info(f"Classification complete: {total_classified}/{len(emails)} emails classified")
@@ -133,29 +126,16 @@ async def classify_user_emails(db: Session, user_id: int, only_unclassified: boo
 
 
 def get_enabled_buckets(db: Session, user_id: int) -> list[Bucket]:
-    """Get all buckets that are enabled for a user.
+    """Get all buckets that are enabled for a user."""
+    bucket_repo = BucketRepository(db)
+    setting_repo = BucketSettingRepository(db)
 
-    Buckets are enabled if:
-    - They have no BucketSetting (implicitly enabled), OR
-    - They have a BucketSetting with is_enabled=True
-    """
-    # Get all buckets (default + user's custom)
-    all_buckets = db.query(Bucket).filter(
-        (Bucket.is_default == True) | (Bucket.user_id == user_id)
-    ).all()
+    all_buckets = bucket_repo.get_all_for_user(user_id)
+    settings_map = setting_repo.get_settings_map(user_id)
 
-    # Get user's bucket settings
-    settings = {
-        s.bucket_id: s.is_enabled
-        for s in db.query(BucketSetting).filter(
-            BucketSetting.user_id == user_id
-        ).all()
-    }
-
-    # Filter to only enabled buckets
     enabled_buckets = [
         b for b in all_buckets
-        if settings.get(b.id, True)  # Default to enabled if no setting
+        if settings_map.get(b.id, True)
     ]
 
     return enabled_buckets

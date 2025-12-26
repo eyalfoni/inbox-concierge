@@ -1,4 +1,3 @@
-from datetime import datetime, timedelta
 from typing import Optional
 from urllib.parse import urlencode
 
@@ -6,7 +5,13 @@ import httpx
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import User, OAuthToken, Bucket, BucketSetting
+from app.models import User
+from app.repositories import (
+    UserRepository,
+    OAuthTokenRepository,
+    BucketRepository,
+    BucketSettingRepository,
+)
 
 settings = get_settings()
 
@@ -80,60 +85,72 @@ async def refresh_access_token(refresh_token: str) -> dict:
         return response.json()
 
 
-def get_or_create_user(db: Session, email: str, name: Optional[str]) -> User:
-    """Get existing user or create a new one."""
-    user = db.query(User).filter(User.email == email).first()
+class AuthService:
+    """Service for authentication-related business operations.
 
-    if not user:
-        user = User(email=email, name=name)
-        db.add(user)
-        db.flush()  # Get the user ID
+    This service owns the transaction boundary for auth operations.
+    All commits happen here, not in routers.
+    """
 
-        # Set up default bucket settings for new user
-        default_buckets = db.query(Bucket).filter(Bucket.is_default == True).all()
-        for bucket in default_buckets:
-            setting = BucketSetting(user_id=user.id, bucket_id=bucket.id, is_enabled=True)
-            db.add(setting)
+    def __init__(self, db: Session):
+        self.db = db
+        self.user_repo = UserRepository(db)
+        self.token_repo = OAuthTokenRepository(db)
+        self.bucket_repo = BucketRepository(db)
+        self.setting_repo = BucketSettingRepository(db)
 
-    user.last_login = datetime.utcnow()
-    return user
+    async def handle_oauth_callback(self, code: str) -> User:
+        """Handle the complete OAuth callback flow.
 
+        Exchanges code for tokens, gets user info, creates/updates user,
+        saves tokens, and commits the transaction.
 
-def save_oauth_tokens(
-    db: Session,
-    user_id: int,
-    access_token: str,
-    refresh_token: str,
-    expires_in: int,
-) -> None:
-    """Save or update OAuth tokens for a user."""
-    expires_at = datetime.utcnow() + timedelta(seconds=expires_in)
+        Returns the authenticated user.
+        """
+        # Exchange code for tokens
+        token_data = await exchange_code_for_tokens(code)
 
-    oauth_token = db.query(OAuthToken).filter(OAuthToken.user_id == user_id).first()
+        access_token = token_data["access_token"]
+        refresh_token = token_data.get("refresh_token")
+        expires_in = token_data.get("expires_in", 3600)
 
-    if oauth_token:
-        oauth_token.access_token = access_token
-        oauth_token.refresh_token = refresh_token
-        oauth_token.expires_at = expires_at
-    else:
-        oauth_token = OAuthToken(
-            user_id=user_id,
+        if not refresh_token:
+            raise ValueError("No refresh token received. Please try again.")
+
+        # Get user info from Google
+        user_info = await get_user_info(access_token)
+        email = user_info["email"]
+        name = user_info.get("name")
+
+        # Get or create user
+        user = self._get_or_create_user(email, name)
+
+        # Save OAuth tokens
+        self.token_repo.upsert(
+            user_id=user.id,
             access_token=access_token,
             refresh_token=refresh_token,
-            expires_at=expires_at,
+            expires_in=expires_in,
         )
-        db.add(oauth_token)
 
+        self.db.commit()
 
-def get_valid_access_token(db: Session, user_id: int) -> Optional[str]:
-    """Get a valid access token, refreshing if necessary."""
-    oauth_token = db.query(OAuthToken).filter(OAuthToken.user_id == user_id).first()
+        return user
 
-    if not oauth_token:
-        return None
+    def _get_or_create_user(self, email: str, name: Optional[str]) -> User:
+        """Get existing user or create a new one (internal helper)."""
+        user = self.user_repo.get_by_email(email)
 
-    # Check if token is expired (with 5 min buffer)
-    if oauth_token.expires_at < datetime.utcnow() + timedelta(minutes=5):
-        return None  # Caller should handle refresh
+        if not user:
+            user = self.user_repo.create_user(email=email, name=name)
+            self.user_repo.flush()  # Get the user ID
 
-    return oauth_token.access_token
+            # Set up default bucket settings for new user
+            default_buckets = self.bucket_repo.get_defaults()
+            for bucket in default_buckets:
+                self.setting_repo.create_setting(
+                    user_id=user.id, bucket_id=bucket.id, is_enabled=True
+                )
+
+        self.user_repo.update_last_login(user)
+        return user

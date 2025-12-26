@@ -1,5 +1,4 @@
 from datetime import datetime, timedelta
-from typing import Optional
 
 from jose import JWTError, jwt
 from fastapi import HTTPException, status, Request, Depends
@@ -8,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.database import get_db
 from app.models import User
+from app.repositories import UserRepository
 
 settings = get_settings()
 
@@ -25,7 +25,7 @@ def create_session_token(user_id: int) -> str:
     return jwt.encode(payload, settings.session_secret, algorithm=ALGORITHM)
 
 
-def verify_session_token(token: str) -> Optional[int]:
+def verify_session_token(token: str) -> int | None:
     """Verify a session token and return user_id if valid."""
     try:
         payload = jwt.decode(token, settings.session_secret, algorithms=[ALGORITHM])
@@ -60,7 +60,8 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
             detail="Invalid or expired session",
         )
 
-    user = db.query(User).filter(User.id == user_id).first()
+    user_repo = UserRepository(db)
+    user = user_repo.get(user_id)
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -68,11 +69,3 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
         )
 
     return user
-
-
-def get_optional_user(request: Request, db: Session = Depends(get_db)) -> Optional[User]:
-    """Dependency to get the current user if authenticated, or None."""
-    try:
-        return get_current_user(request, db)
-    except HTTPException:
-        return None

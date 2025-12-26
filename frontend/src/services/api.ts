@@ -1,5 +1,28 @@
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000'
 
+export function getErrorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error ? err.message : fallback
+}
+
+const TOKEN_KEY = 'session_token'
+
+function getToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY)
+}
+
+export function setToken(token: string): void {
+  localStorage.setItem(TOKEN_KEY, token)
+}
+
+function clearToken(): void {
+  localStorage.removeItem(TOKEN_KEY)
+}
+
+function getAuthHeaders(): HeadersInit {
+  const token = getToken()
+  return token ? { Authorization: `Bearer ${token}` } : {}
+}
+
 interface ApiError {
   detail: string
 }
@@ -25,7 +48,6 @@ export interface Email {
 export interface EmailsResponse {
   emails: Email[]
   total: number
-  message?: string
 }
 
 export interface Bucket {
@@ -42,32 +64,26 @@ export const api = {
 
   getCurrentUser: async () => {
     const response = await fetch(`${API_URL}/auth/me`, {
-      credentials: 'include',
+      headers: getAuthHeaders(),
     })
     return handleResponse<{ id: number; email: string; name: string | null }>(response)
   },
 
-  logout: async () => {
-    const response = await fetch(`${API_URL}/auth/logout`, {
-      method: 'POST',
-      credentials: 'include',
-    })
-    if (response.redirected) {
-      window.location.href = response.url
-    }
+  logout: () => {
+    clearToken()
   },
 
   // Emails
   getEmails: async (bucketId?: number): Promise<EmailsResponse> => {
     const url = bucketId ? `${API_URL}/emails?bucket_id=${bucketId}` : `${API_URL}/emails`
-    const response = await fetch(url, { credentials: 'include' })
+    const response = await fetch(url, { headers: getAuthHeaders() })
     return handleResponse<EmailsResponse>(response)
   },
 
   refreshEmails: async (): Promise<EmailsResponse> => {
     const response = await fetch(`${API_URL}/emails/refresh`, {
       method: 'POST',
-      credentials: 'include',
+      headers: getAuthHeaders(),
     })
     return handleResponse<EmailsResponse>(response)
   },
@@ -75,22 +91,21 @@ export const api = {
   classifyEmails: async (): Promise<{ message: string }> => {
     const response = await fetch(`${API_URL}/emails/classify`, {
       method: 'POST',
-      credentials: 'include',
+      headers: getAuthHeaders(),
     })
     return handleResponse(response)
   },
 
   // Buckets
   getBuckets: async (): Promise<{ buckets: Bucket[] }> => {
-    const response = await fetch(`${API_URL}/buckets`, { credentials: 'include' })
+    const response = await fetch(`${API_URL}/buckets`, { headers: getAuthHeaders() })
     return handleResponse(response)
   },
 
   createBucket: async (name: string, description: string): Promise<Bucket> => {
     const response = await fetch(`${API_URL}/buckets`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify({ name, description }),
     })
     return handleResponse(response)
@@ -99,8 +114,7 @@ export const api = {
   updateBucket: async (id: number, name?: string, description?: string): Promise<Bucket> => {
     const response = await fetch(`${API_URL}/buckets/${id}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify({ name, description }),
     })
     return handleResponse(response)
@@ -109,7 +123,7 @@ export const api = {
   deleteBucket: async (id: number): Promise<void> => {
     const response = await fetch(`${API_URL}/buckets/${id}`, {
       method: 'DELETE',
-      credentials: 'include',
+      headers: getAuthHeaders(),
     })
     if (!response.ok) {
       const error = await response.json().catch(() => ({ detail: 'An error occurred' }))
@@ -120,7 +134,7 @@ export const api = {
   toggleBucket: async (id: number): Promise<{ id: number; is_enabled: boolean }> => {
     const response = await fetch(`${API_URL}/buckets/${id}/toggle`, {
       method: 'PATCH',
-      credentials: 'include',
+      headers: getAuthHeaders(),
     })
     return handleResponse(response)
   },

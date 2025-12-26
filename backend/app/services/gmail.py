@@ -1,24 +1,22 @@
 import logging
-from datetime import datetime
-from typing import Optional
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
-from googleapiclient.http import BatchHttpRequest
 from sqlalchemy.orm import Session
 
-from app.models import OAuthToken, EmailCache
+from app.repositories import OAuthTokenRepository, EmailCacheRepository
 from app.services.auth import refresh_access_token
 from app.config import get_settings
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
-BATCH_SIZE = 15  # Small batches to avoid Gmail concurrent request limits
+BATCH_SIZE = 15  # Keep small to avoid Gmail concurrent request limits
 
 
 def get_gmail_service(db: Session, user_id: int):
     """Get an authenticated Gmail API service for a user."""
-    oauth_token = db.query(OAuthToken).filter(OAuthToken.user_id == user_id).first()
+    token_repo = OAuthTokenRepository(db)
+    oauth_token = token_repo.get_by_user_id(user_id)
 
     if not oauth_token:
         raise ValueError("No OAuth token found for user")
@@ -36,20 +34,23 @@ def get_gmail_service(db: Session, user_id: int):
 
 async def refresh_user_token_if_needed(db: Session, user_id: int) -> bool:
     """Check and refresh token if expired. Returns True if token is valid."""
-    oauth_token = db.query(OAuthToken).filter(OAuthToken.user_id == user_id).first()
+    token_repo = OAuthTokenRepository(db)
+    oauth_token = token_repo.get_by_user_id(user_id)
 
     if not oauth_token:
         logger.warning(f"No OAuth token found for user {user_id}")
         return False
 
     # Check if expired (with 5 min buffer)
-    from datetime import timedelta
-    if oauth_token.expires_at < datetime.utcnow() + timedelta(minutes=5):
+    if token_repo.is_expired(oauth_token):
         logger.info(f"Refreshing expired token for user {user_id}")
         try:
             token_data = await refresh_access_token(oauth_token.refresh_token)
-            oauth_token.access_token = token_data["access_token"]
-            oauth_token.expires_at = datetime.utcnow() + timedelta(seconds=token_data.get("expires_in", 3600))
+            token_repo.update_access_token(
+                oauth_token,
+                access_token=token_data["access_token"],
+                expires_in=token_data.get("expires_in", 3600),
+            )
             db.commit()
             logger.info(f"Token refreshed successfully for user {user_id}")
         except Exception as e:
@@ -57,43 +58,6 @@ async def refresh_user_token_if_needed(db: Session, user_id: int) -> bool:
             return False
 
     return True
-
-
-def fetch_threads(db: Session, user_id: int, max_results: int = 200) -> list[dict]:
-    """Fetch email threads from Gmail."""
-    service = get_gmail_service(db, user_id)
-
-    threads = []
-    page_token = None
-
-    while len(threads) < max_results:
-        results = service.users().threads().list(
-            userId="me",
-            maxResults=min(100, max_results - len(threads)),  # API max is 100 per request
-            pageToken=page_token,
-        ).execute()
-
-        threads.extend(results.get("threads", []))
-        page_token = results.get("nextPageToken")
-
-        if not page_token:
-            break
-
-    return threads[:max_results]
-
-
-def get_thread_details(db: Session, user_id: int, thread_id: str) -> dict:
-    """Get details for a specific thread."""
-    service = get_gmail_service(db, user_id)
-
-    thread = service.users().threads().get(
-        userId="me",
-        id=thread_id,
-        format="metadata",
-        metadataHeaders=["Subject", "From", "Date"],
-    ).execute()
-
-    return thread
 
 
 def parse_thread_metadata(thread: dict) -> dict:
@@ -135,24 +99,22 @@ def parse_thread_metadata(thread: dict) -> dict:
     }
 
 
-def fetch_and_cache_emails(db: Session, user_id: int, max_results: int = 200) -> list[dict]:
-    """Fetch NEW emails from Gmail incrementally, cache them, and return all cached emails.
+def fetch_and_cache_emails(db: Session, user_id: int, max_results: int = 200) -> int:
+    """Fetch emails from Gmail and cache them.
 
-    Uses Gmail's `after:` query to only fetch threads newer than our most recent cached email.
-    Fetches thread details in parallel for performance.
+    Returns:
+        Number of new emails fetched
     """
     logger.info(f"Starting email fetch for user {user_id}")
     service = get_gmail_service(db, user_id)
+    email_repo = EmailCacheRepository(db)
 
     # Get the most recent cached email's date
-    most_recent = db.query(EmailCache).filter(
-        EmailCache.user_id == user_id
-    ).order_by(EmailCache.received_at.desc()).first()
+    most_recent = email_repo.get_most_recent(user_id)
 
     # Build query - fetch only emails after our most recent one
     query = None
     if most_recent and most_recent.received_at:
-        # Use epoch timestamp (subtract 1 day buffer for timezone/edge cases)
         epoch = int(most_recent.received_at.timestamp()) - 86400
         query = f"after:{epoch}"
         logger.info(f"Incremental fetch: looking for emails after {most_recent.received_at}")
@@ -160,14 +122,10 @@ def fetch_and_cache_emails(db: Session, user_id: int, max_results: int = 200) ->
         logger.info("First fetch: no cached emails, fetching all")
 
     # Get existing thread IDs to avoid duplicates
-    existing_thread_ids = set(
-        row[0] for row in db.query(EmailCache.thread_id).filter(
-            EmailCache.user_id == user_id
-        ).all()
-    )
+    existing_thread_ids = email_repo.get_thread_ids(user_id)
     logger.info(f"Found {len(existing_thread_ids)} existing cached emails")
 
-    # Step 1: Collect all new thread IDs (paginated, sequential)
+    # Step 1: Collect all new thread IDs
     new_thread_ids = []
     page_token = None
     pages_fetched = 0
@@ -189,7 +147,6 @@ def fetch_and_cache_emails(db: Session, user_id: int, max_results: int = 200) ->
             logger.info(f"No more threads to fetch (page {pages_fetched})")
             break
 
-        # Filter to only new threads
         for thread_info in threads:
             thread_id = thread_info["id"]
             if thread_id not in existing_thread_ids:
@@ -197,7 +154,6 @@ def fetch_and_cache_emails(db: Session, user_id: int, max_results: int = 200) ->
 
         logger.info(f"Page {pages_fetched}: found {len(threads)} threads, {len(new_thread_ids)} new so far")
 
-        # Stop conditions
         if not results.get("nextPageToken"):
             break
         if len(new_thread_ids) >= max_results:
@@ -209,74 +165,56 @@ def fetch_and_cache_emails(db: Session, user_id: int, max_results: int = 200) ->
 
     if not new_thread_ids:
         logger.info("No new threads to fetch")
-    else:
-        logger.info(f"Fetching details for {len(new_thread_ids)} new threads using batch API...")
+        return 0
 
-        # Step 2: Fetch thread details using Gmail batch API
-        thread_metadata = {}
+    logger.info(f"Fetching details for {len(new_thread_ids)} new threads using batch API...")
 
-        def handle_thread_response(request_id, response, exception):
-            if exception:
-                logger.error(f"Error in batch request {request_id}: {exception}")
-                return
-            metadata = parse_thread_metadata(response)
-            if metadata:
-                thread_metadata[metadata["thread_id"]] = metadata
+    # Step 2: Fetch thread details using Gmail batch API
+    thread_metadata = {}
 
-        # Process in batches
-        for i in range(0, len(new_thread_ids), BATCH_SIZE):
-            batch_ids = new_thread_ids[i:i + BATCH_SIZE]
-            batch_num = (i // BATCH_SIZE) + 1
-            total_batches = (len(new_thread_ids) + BATCH_SIZE - 1) // BATCH_SIZE
+    def handle_thread_response(request_id, response, exception):
+        if exception:
+            logger.error(f"Error in batch request {request_id}: {exception}")
+            return
+        metadata = parse_thread_metadata(response)
+        if metadata:
+            thread_metadata[metadata["thread_id"]] = metadata
 
-            logger.info(f"Batch {batch_num}/{total_batches}: fetching {len(batch_ids)} threads")
+    # Process in batches
+    for i in range(0, len(new_thread_ids), BATCH_SIZE):
+        batch_ids = new_thread_ids[i:i + BATCH_SIZE]
+        batch_num = (i // BATCH_SIZE) + 1
+        total_batches = (len(new_thread_ids) + BATCH_SIZE - 1) // BATCH_SIZE
 
-            batch = service.new_batch_http_request(callback=handle_thread_response)
-            for thread_id in batch_ids:
-                batch.add(
-                    service.users().threads().get(
-                        userId="me",
-                        id=thread_id,
-                        format="metadata",
-                        metadataHeaders=["Subject", "From", "Date"],
-                    ),
-                    request_id=thread_id,
-                )
-            batch.execute()
+        logger.info(f"Batch {batch_num}/{total_batches}: fetching {len(batch_ids)} threads")
 
-        # Cache all fetched metadata
-        new_emails_count = 0
-        for metadata in thread_metadata.values():
-            email_cache = EmailCache(
-                thread_id=metadata["thread_id"],
-                user_id=user_id,
-                subject=metadata["subject"],
-                snippet=metadata["snippet"],
-                sender_email=metadata["sender_email"],
-                sender_name=metadata["sender_name"],
-                received_at=metadata["received_at"],
+        batch = service.new_batch_http_request(callback=handle_thread_response)
+        for thread_id in batch_ids:
+            batch.add(
+                service.users().threads().get(
+                    userId="me",
+                    id=thread_id,
+                    format="metadata",
+                    metadataHeaders=["Subject", "From", "Date"],
+                ),
+                request_id=thread_id,
             )
-            db.add(email_cache)
-            new_emails_count += 1
+        batch.execute()
 
-        db.commit()
-        logger.info(f"Fetch complete: {new_emails_count} new emails cached")
+    # Cache all fetched metadata
+    new_emails_count = 0
+    for metadata in thread_metadata.values():
+        email_repo.create_from_metadata(
+            user_id=user_id,
+            thread_id=metadata["thread_id"],
+            subject=metadata["subject"],
+            snippet=metadata["snippet"],
+            sender_email=metadata["sender_email"],
+            sender_name=metadata["sender_name"],
+            received_at=metadata["received_at"],
+        )
+        new_emails_count += 1
 
-    # Return all cached emails (including newly fetched)
-    all_cached = db.query(EmailCache).filter(
-        EmailCache.user_id == user_id
-    ).order_by(EmailCache.received_at.desc()).all()
-
-    logger.info(f"Returning {len(all_cached)} total cached emails for user {user_id}")
-
-    return [
-        {
-            "thread_id": e.thread_id,
-            "subject": e.subject,
-            "snippet": e.snippet,
-            "sender_email": e.sender_email,
-            "sender_name": e.sender_name,
-            "received_at": e.received_at.isoformat() if e.received_at else None,
-        }
-        for e in all_cached
-    ]
+    db.commit()
+    logger.info(f"Fetch complete: {new_emails_count} new emails cached")
+    return new_emails_count

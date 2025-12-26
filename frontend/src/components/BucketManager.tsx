@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Bucket, api } from '../services/api'
+import { Bucket, api, getErrorMessage } from '../services/api'
+import ToggleSwitch from './ToggleSwitch'
 
 interface BucketManagerProps {
   buckets: Bucket[]
@@ -54,7 +55,7 @@ export default function BucketManager({
       setHasChanges(true)
       resetForm()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create bucket')
+      setError(getErrorMessage(err, 'Failed to create bucket'))
     } finally {
       setIsLoading(false)
     }
@@ -74,7 +75,7 @@ export default function BucketManager({
       setHasChanges(true)
       resetForm()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update bucket')
+      setError(getErrorMessage(err, 'Failed to update bucket'))
     } finally {
       setIsLoading(false)
     }
@@ -92,7 +93,7 @@ export default function BucketManager({
       onBucketsChange()
       setHasChanges(true)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to delete bucket')
+      setError(getErrorMessage(err, 'Failed to delete bucket'))
     } finally {
       setIsLoading(false)
     }
@@ -105,7 +106,7 @@ export default function BucketManager({
       onBucketsChange()
       setHasChanges(true)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to toggle bucket')
+      setError(getErrorMessage(err, 'Failed to toggle bucket'))
     }
   }
 
@@ -146,15 +147,7 @@ export default function BucketManager({
                     <p className="font-medium text-gray-900">{bucket.name}</p>
                     <p className="text-sm text-gray-500">{bucket.description}</p>
                   </div>
-                  <label className="relative inline-flex items-center cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={bucket.is_enabled}
-                      onChange={() => handleToggle(bucket)}
-                      className="sr-only peer"
-                    />
-                    <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
-                  </label>
+                  <ToggleSwitch checked={bucket.is_enabled} onChange={() => handleToggle(bucket)} />
                 </div>
               ))}
             </div>
@@ -234,15 +227,7 @@ export default function BucketManager({
                       <p className="text-sm text-gray-500 truncate">{bucket.description}</p>
                     </div>
                     <div className="flex items-center gap-2 ml-4">
-                      <label className="relative inline-flex items-center cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={bucket.is_enabled}
-                          onChange={() => handleToggle(bucket)}
-                          className="sr-only peer"
-                        />
-                        <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
-                      </label>
+                      <ToggleSwitch checked={bucket.is_enabled} onChange={() => handleToggle(bucket)} />
                       <button
                         onClick={() => startEdit(bucket)}
                         disabled={isLoading || editingId !== null}

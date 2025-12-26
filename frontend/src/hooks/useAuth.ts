@@ -37,8 +37,8 @@ export function useAuth() {
     window.location.href = api.getAuthUrl()
   }
 
-  const logout = async () => {
-    await api.logout()
+  const logout = () => {
+    api.logout()
     setState({ user: null, isLoading: false, isAuthenticated: false })
     window.location.href = '/'
   }
@@ -47,6 +47,5 @@ export function useAuth() {
     ...state,
     login,
     logout,
-    refetch: checkAuth,
   }
 }

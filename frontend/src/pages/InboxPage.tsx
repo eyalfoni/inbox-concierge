@@ -1,25 +1,32 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../hooks/useAuth'
-import { api, Email, Bucket } from '../services/api'
+import { api, Email, Bucket, getErrorMessage } from '../services/api'
 import EmailList from '../components/EmailList'
 import BucketTabs from '../components/BucketTabs'
 import BucketManager from '../components/BucketManager'
+import StatusIcon from '../components/StatusIcon'
+
+// Consolidated state types
+type PageStatus = 'loading' | 'setup' | 'ready'
+type ActionState = 'idle' | 'loading' | 'refreshing' | 'classifying'
 
 export default function InboxPage() {
   const { user, isAuthenticated, isLoading: authLoading, logout } = useAuth()
   const navigate = useNavigate()
 
+  // Data state
   const [emails, setEmails] = useState<Email[]>([])
   const [buckets, setBuckets] = useState<Bucket[]>([])
   const [selectedBucketId, setSelectedBucketId] = useState<number | null>(null)
   const [showBucketManager, setShowBucketManager] = useState(false)
-  const [isLoading, setIsLoading] = useState(true)
-  const [isRefreshing, setIsRefreshing] = useState(false)
-  const [isClassifying, setIsClassifying] = useState(false)
-  const [isInitialSetup, setIsInitialSetup] = useState(false)
-  const [setupSteps, setSetupSteps] = useState<{ fetch: 'pending' | 'loading' | 'done'; classify: 'pending' | 'loading' | 'done' }>({ fetch: 'pending', classify: 'pending' })
   const [error, setError] = useState<string | null>(null)
+
+  const [pageStatus, setPageStatus] = useState<PageStatus>('loading')
+  const [actionState, setActionState] = useState<ActionState>('idle')
+
+  // Guard against React StrictMode double-execution
+  const initializingRef = useRef(false)
 
   useEffect(() => {
     if (!authLoading && !isAuthenticated) {
@@ -28,14 +35,14 @@ export default function InboxPage() {
   }, [authLoading, isAuthenticated, navigate])
 
   useEffect(() => {
-    if (isAuthenticated) {
+    if (isAuthenticated && !initializingRef.current) {
+      initializingRef.current = true
       initializeInbox()
     }
   }, [isAuthenticated])
 
   const initializeInbox = async () => {
     try {
-      setIsLoading(true)
       setError(null)
 
       // Load buckets first
@@ -45,33 +52,19 @@ export default function InboxPage() {
       const response = await api.getEmails()
 
       if (response.emails.length === 0) {
-        // First time user - auto fetch and classify
-        setIsInitialSetup(true)
-        setSetupSteps({ fetch: 'loading', classify: 'pending' })
+        // First time user - fetch and classify
+        setPageStatus('setup')
 
         const refreshResponse = await api.refreshEmails()
         setEmails(refreshResponse.emails)
-        setSetupSteps({ fetch: 'done', classify: 'loading' })
-
-        if (refreshResponse.emails.length > 0) {
-          await api.classifyEmails()
-
-          // Reload to get classifications
-          const classified = await api.getEmails()
-          setEmails(classified.emails)
-        }
-
-        setSetupSteps({ fetch: 'done', classify: 'done' })
-        setIsInitialSetup(false)
       } else {
         setEmails(response.emails)
       }
+
+      setPageStatus('ready')
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load inbox')
-      setIsInitialSetup(false)
-      setSetupSteps({ fetch: 'pending', classify: 'pending' })
-    } finally {
-      setIsLoading(false)
+      setError(getErrorMessage(err, 'Failed to load inbox'))
+      setPageStatus('ready')
     }
   }
 
@@ -83,14 +76,14 @@ export default function InboxPage() {
 
   const loadEmails = async (bucketId?: number) => {
     try {
-      setIsLoading(true)
+      setActionState('loading')
       setError(null)
       const response = await api.getEmails(bucketId)
       setEmails(response.emails)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load emails')
+      setError(getErrorMessage(err, 'Failed to load emails'))
     } finally {
-      setIsLoading(false)
+      setActionState('idle')
     }
   }
 
@@ -99,92 +92,56 @@ export default function InboxPage() {
       const response = await api.getBuckets()
       setBuckets(response.buckets)
     } catch (err) {
-      console.error('Failed to load buckets:', err)
+      setError(getErrorMessage(err, 'Failed to load buckets'))
     }
   }
 
-  const handleRefresh = async () => {
+  const handleRefresh = useCallback(async () => {
     try {
-      setIsRefreshing(true)
+      setActionState('refreshing')
       setError(null)
+      // Reset to "All" bucket since refresh returns all emails
+      setSelectedBucketId(null)
       const response = await api.refreshEmails()
       setEmails(response.emails)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to refresh emails')
+      setError(getErrorMessage(err, 'Failed to refresh emails'))
     } finally {
-      setIsRefreshing(false)
+      setActionState('idle')
     }
-  }
+  }, [])
 
-  const handleClassify = async () => {
+  const handleClassify = useCallback(async () => {
     try {
-      setIsClassifying(true)
+      setActionState('classifying')
       setError(null)
       await api.classifyEmails()
       // Reload emails to show updated classifications
-      await loadEmails(selectedBucketId ?? undefined)
+      const response = await api.getEmails(selectedBucketId ?? undefined)
+      setEmails(response.emails)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to classify emails')
+      setError(getErrorMessage(err, 'Failed to classify emails'))
     } finally {
-      setIsClassifying(false)
+      setActionState('idle')
     }
-  }
+  }, [selectedBucketId])
 
-  if (authLoading || isInitialSetup) {
+  if (authLoading || pageStatus !== 'ready') {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50">
         <div className="text-center">
-          {!isInitialSetup ? (
-            <>
-              <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto mb-4"></div>
-              <div className="text-gray-700 font-medium">Loading...</div>
-            </>
-          ) : (
-            <div className="space-y-4">
-              <div className="flex items-center gap-3">
-                {setupSteps.fetch === 'done' ? (
-                  <div className="w-6 h-6 rounded-full bg-green-500 flex items-center justify-center">
-                    <svg className="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                    </svg>
-                  </div>
-                ) : setupSteps.fetch === 'loading' ? (
-                  <div className="w-6 h-6 rounded-full border-2 border-blue-600 border-t-transparent animate-spin"></div>
-                ) : (
-                  <div className="w-6 h-6 rounded-full border-2 border-gray-300"></div>
-                )}
-                <span className={setupSteps.fetch === 'done' ? 'text-green-600 font-medium' : setupSteps.fetch === 'loading' ? 'text-gray-900 font-medium' : 'text-gray-400'}>
-                  Fetching emails from Gmail
-                </span>
-              </div>
-              <div className="flex items-center gap-3">
-                {setupSteps.classify === 'done' ? (
-                  <div className="w-6 h-6 rounded-full bg-green-500 flex items-center justify-center">
-                    <svg className="w-4 h-4 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                    </svg>
-                  </div>
-                ) : setupSteps.classify === 'loading' ? (
-                  <div className="w-6 h-6 rounded-full border-2 border-blue-600 border-t-transparent animate-spin"></div>
-                ) : (
-                  <div className="w-6 h-6 rounded-full border-2 border-gray-300"></div>
-                )}
-                <span className={setupSteps.classify === 'done' ? 'text-green-600 font-medium' : setupSteps.classify === 'loading' ? 'text-gray-900 font-medium' : 'text-gray-400'}>
-                  Classifying your emails
-                </span>
-              </div>
-              <div className="text-gray-500 text-sm mt-4">
-                This may take a minute on first login
-              </div>
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto mb-4"></div>
+          <div className="text-gray-700 font-medium">
+            {pageStatus === 'setup' ? 'Fetching and classifying emails...' : 'Loading...'}
+          </div>
+          {pageStatus === 'setup' && (
+            <div className="text-gray-500 text-sm mt-2">
+              This may take a moment on first login
             </div>
           )}
         </div>
       </div>
     )
-  }
-
-  if (!isAuthenticated || !user) {
-    return null
   }
 
   return (
@@ -197,7 +154,7 @@ export default function InboxPage() {
           </h1>
           <div className="flex items-center gap-4">
             <span className="text-sm text-gray-600">
-              {user.name || user.email}
+              {user?.name || user?.email}
             </span>
             <button
               onClick={logout}
@@ -220,9 +177,9 @@ export default function InboxPage() {
         />
 
         {/* Classifying banner */}
-        {isClassifying && (
+        {actionState === 'classifying' && (
           <div className="mb-4 p-4 bg-blue-50 border border-blue-200 rounded-lg flex items-center gap-3">
-            <div className="w-5 h-5 rounded-full border-2 border-blue-600 border-t-transparent animate-spin"></div>
+            <StatusIcon status="loading" size="sm" />
             <span className="text-blue-700 font-medium">Re-classifying emails with updated buckets...</span>
           </div>
         )}
@@ -234,10 +191,10 @@ export default function InboxPage() {
           </div>
           <button
             onClick={handleRefresh}
-            disabled={isRefreshing || isClassifying}
+            disabled={actionState !== 'idle'}
             className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            {isRefreshing ? 'Fetching...' : 'Refresh from Gmail'}
+            {actionState === 'refreshing' ? 'Fetching...' : 'Refresh from Gmail'}
           </button>
         </div>
 
@@ -250,7 +207,7 @@ export default function InboxPage() {
 
         {/* Email list */}
         <div className="bg-white rounded-lg shadow-sm border border-gray-200 overflow-hidden">
-          <EmailList emails={emails} isLoading={isLoading} />
+          <EmailList emails={emails} isLoading={actionState === 'loading'} />
         </div>
       </main>
 

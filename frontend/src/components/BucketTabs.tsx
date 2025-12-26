@@ -1,5 +1,12 @@
 import { Bucket } from '../services/api'
 
+const getTabClassName = (isSelected: boolean) =>
+  `px-4 py-2 text-sm font-medium rounded-lg whitespace-nowrap transition-colors ${
+    isSelected
+      ? 'bg-blue-600 text-white'
+      : 'bg-white text-gray-700 border border-gray-300 hover:bg-gray-50'
+  }`
+
 interface BucketTabsProps {
   buckets: Bucket[]
   selectedBucketId: number | null
@@ -19,11 +26,7 @@ export default function BucketTabs({
     <div className="flex items-center gap-2 mb-4 overflow-x-auto pb-2">
       <button
         onClick={() => onSelectBucket(null)}
-        className={`px-4 py-2 text-sm font-medium rounded-lg whitespace-nowrap transition-colors ${
-          selectedBucketId === null
-            ? 'bg-blue-600 text-white'
-            : 'bg-white text-gray-700 border border-gray-300 hover:bg-gray-50'
-        }`}
+        className={getTabClassName(selectedBucketId === null)}
       >
         All
       </button>
@@ -32,11 +35,7 @@ export default function BucketTabs({
         <button
           key={bucket.id}
           onClick={() => onSelectBucket(bucket.id)}
-          className={`px-4 py-2 text-sm font-medium rounded-lg whitespace-nowrap transition-colors ${
-            selectedBucketId === bucket.id
-              ? 'bg-blue-600 text-white'
-              : 'bg-white text-gray-700 border border-gray-300 hover:bg-gray-50'
-          }`}
+          className={getTabClassName(selectedBucketId === bucket.id)}
         >
           {bucket.name}
         </button>

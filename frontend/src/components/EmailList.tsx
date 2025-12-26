@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { Email } from '../services/api'
 
 interface EmailListProps {
@@ -21,7 +22,7 @@ function formatDate(dateString: string | null): string {
   }
 }
 
-function EmailRow({ email }: { email: Email }) {
+const EmailRow = memo(function EmailRow({ email }: { email: Email }) {
   const senderDisplay = email.sender_name || email.sender_email
 
   return (
@@ -53,7 +54,7 @@ function EmailRow({ email }: { email: Email }) {
       </div>
     </div>
   )
-}
+})
 
 export default function EmailList({ emails, isLoading }: EmailListProps) {
   if (isLoading) {

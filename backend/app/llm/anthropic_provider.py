@@ -109,7 +109,6 @@ class AnthropicProvider(LLMProvider):
                     ClassificationResult(
                         thread_id=thread_id,
                         bucket_id=bucket_id,
-                        confidence=1.0,
                     )
                 )
 

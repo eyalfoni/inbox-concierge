@@ -22,7 +22,6 @@ class BucketData:
 class ClassificationResult:
     thread_id: str
     bucket_id: int
-    confidence: float
 
 
 class LLMProvider(ABC):
