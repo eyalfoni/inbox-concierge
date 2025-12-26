@@ -41,6 +41,12 @@ class ClassificationRepository(BaseRepository[Classification]):
             Classification.user_id == user_id
         ).delete()
 
+    def delete_for_bucket(self, bucket_id: int) -> int:
+        """Delete all classifications for a bucket. Returns count of deleted rows."""
+        return self.db.query(Classification).filter(
+            Classification.bucket_id == bucket_id
+        ).delete()
+
     def bulk_create(
         self,
         user_id: int,

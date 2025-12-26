@@ -1,7 +1,7 @@
 from sqlalchemy.orm import Session
 
 from app.models import Bucket, BucketSetting
-from app.repositories import BucketRepository, BucketSettingRepository
+from app.repositories import BucketRepository, BucketSettingRepository, ClassificationRepository
 
 
 class BucketNotFoundError(Exception):
@@ -30,6 +30,7 @@ class BucketService:
         self.db = db
         self.bucket_repo = BucketRepository(db)
         self.setting_repo = BucketSettingRepository(db)
+        self.classification_repo = ClassificationRepository(db)
 
     def get_all_for_user(self, user_id: int) -> dict:
         """Get all buckets for a user with their enabled status."""
@@ -130,7 +131,8 @@ class BucketService:
         if bucket.user_id != user_id:
             raise BucketPermissionError("Not your bucket")
 
-        # Delete settings and the bucket
+        # Delete classifications, settings, and the bucket
+        self.classification_repo.delete_for_bucket(bucket_id)
         self.setting_repo.delete_for_bucket(bucket_id)
         self.bucket_repo.delete(bucket)
 
